@@ -342,13 +342,14 @@ section:nth-of-type(4),.card:nth-child(4),[class*="-card"]:nth-child(4){animatio
 .lang-pill.active{background:#0b8f83;color:#fff;border-color:#0b8f83;box-shadow:0 2px 6px rgba(11,143,131,.3)}
 .lang-pill.active-hi{background:#c2410c;color:#fff;border-color:#c2410c;box-shadow:0 2px 6px rgba(194,65,12,.3)}
 @media(max-width:560px){.header-actions{gap:6px}.lang-pill{padding:.4rem .65rem;font-size:.8rem}}
+.voice-status{margin:6px 0 0;font-size:12px;opacity:.75;text-align:right}
 </style>
 </head>
 <body>
   <main class="shell">
     <header class="topbar">
       <div><div class="eyebrow" id="eyebrow">हल्की दैनिक दिनचर्या</div><h1 id="appTitle">घुटनों की कसरत</h1></div>
-      <div class="header-actions"><div class="lang-pill-group" role="group" aria-label="Language"><button class="lang-pill" id="pill-en" type="button">English</button><button class="lang-pill active-hi" id="pill-hi" type="button">हिन्दी</button></div><button class="sound" id="soundToggle" type="button" aria-pressed="true">🔊 आवाज़ चालू</button></div>
+      <div class="header-actions"><div class="lang-pill-group" role="group" aria-label="Language"><button class="lang-pill" id="pill-en" type="button">English</button><button class="lang-pill active-hi" id="pill-hi" type="button">हिन्दी</button></div><button class="sound" id="soundToggle" type="button" aria-pressed="true">🔊 आवाज़ चालू</button></div><p class="voice-status" id="voiceStatus" aria-live="polite"></p>
     </header>
 
     <section class="card" aria-live="polite">
@@ -369,6 +370,8 @@ section:nth-of-type(4),.card:nth-child(4),[class*="-card"]:nth-child(4){animatio
     </div>
 
 
+<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/ort.min.js"></script>
+<script src="./vendor/nano-tts/nano-tts.js"></script>
 <script>
 const WORKOUT=[
  {pa:'ਹਲਕੀ ਕਦਮਤਾਲ',en:'Seated marching',titleHi:'बैठकर कदमताल',desc:'Sit tall, or stand with support. Slowly lift one knee, then the other.',voice:'कुर्सी पर बैठकर धीरे-धीरे एक-एक घुटना ऊपर उठाएं।',duration:30},
@@ -387,7 +390,7 @@ const $=id=>document.getElementById(id), ring=$('ring'); ring.style.strokeDashar
 function audioStart(){try{audio??=new(window.AudioContext||window.webkitAudioContext)();audio.resume()}catch(e){}}
 function beep(f=650,d=.12){if(!sound)return;try{audioStart();let o=audio.createOscillator(),g=audio.createGain();o.connect(g);g.connect(audio.destination);o.frequency.value=f;g.gain.setValueAtTime(.12,audio.currentTime);g.gain.exponentialRampToValueAtTime(.001,audio.currentTime+d);o.start();o.stop(audio.currentTime+d)}catch(e){}}
 /* Language: 'en' or 'hi' (default Hindi, persisted). Display and speech both
-   follow the toggle. English speaks with Phonon 31M by default; Hindi uses
+   follow the toggle. English speaks with nano-edge-tts (af_heart) by default; Hindi uses
    the device's native hi-IN voice. The Punjabi `pa` field stays in the data
    but is never displayed in either mode. */
 let lang = localStorage.getItem('knee_lang') || 'hi';
@@ -451,28 +454,31 @@ function applyLang(){
   $('safetyCancel').textContent = S.safetyCancel;
   $('safetyStart').textContent = S.safetyStart;
   updateSoundBtn();
+  updateVoiceStatus();
   localStorage.setItem('knee_lang', lang);
   render();
 }
 function updateSoundBtn(){ $('soundToggle').textContent = sound ? STRINGS[lang].voiceOn : STRINGS[lang].voiceOff; }
-function setLang(l){ if(l === lang) return; lang = l; stopAllSpeech(); applyLang(); if(lang === 'en') loadPhonon().catch(()=>{}); }
+function setLang(l){ if(l === lang) return; lang = l; stopAllSpeech(); applyLang(); if(lang === 'en') loadNano().catch(()=>{}); updateVoiceStatus(); }
 function nextTitle(){ const n = WORKOUT[i+1]; return lang === 'hi' ? n.titleHi : n.en; }
 function nativeSpeakHi(text){if(!('speechSynthesis'in window))return; speechSynthesis.cancel();let u=new SpeechSynthesisUtterance(text);u.lang='hi-IN';u.rate=.88;let v=speechSynthesis.getVoices().find(x=>x.lang&&x.lang.toLowerCase().indexOf('hi')===0);if(v)u.voice=v;speechSynthesis.speak(u)}
 function nativeSpeakEn(text){if(!('speechSynthesis'in window))return; speechSynthesis.cancel();let u=new SpeechSynthesisUtterance(text);u.lang='en-US';u.rate=1;speechSynthesis.speak(u)}
-/* Phonon 31M English voice (vendored runtime). English speaks with Phonon by
-   default; the ~35 MB voice downloads once on first English use and is cached
-   by the Phonon runtime in its own Cache API bucket ('phonon-tts-v1'), then
-   works offline. If Phonon fails to load, English falls back to the native
-   voice. Same engine as the books-for-dad app. */
-let phononTts=null, phononVoice=null, phononFailed=false;
-let phononAudio=null, phononGain=null, phononSources=[], phononLastEnd=0;
-let phononRunToken=0, phononAbort=null;
-function ensurePhononAudio(){ if(!phononAudio){ phononAudio=new (window.AudioContext||window.webkitAudioContext)(); phononGain=phononAudio.createGain(); phononGain.gain.value=1; phononGain.connect(phononAudio.destination); } if(phononAudio.state==='suspended') void phononAudio.resume(); }
-async function loadPhonon(){ if(phononTts||phononFailed) return phononTts; ensurePhononAudio(); try{ const {PhononTTS}=await import('./vendor/phonon-tts/index.js'); phononTts=await PhononTTS.load({lang:'en',device:'auto',quant:'q8'}); phononVoice=phononTts.voices[0]; return phononTts; }catch(e){ console.error('Phonon load failed, falling back to device voice',e); phononFailed=true; return null; } }
-async function playPhononSentence(text,myToken){ const engine=await loadPhonon(); if(!engine) throw new Error('Phonon unavailable'); if(myToken!==phononRunToken) return 'stopped'; ensurePhononAudio(); const parts=text.match(/[^.!?]+[.!?]+["']?|\S[^.!?]*$/g)?.map(s=>s.trim()).filter(Boolean)||[text]; try{ for(const part of parts){ if(myToken!==phononRunToken) return 'stopped'; phononAbort=new AbortController(); const stream=phononTts.stream(part,{voice:phononVoice,signal:phononAbort.signal}); let cursor=Math.max(phononAudio.currentTime,phononLastEnd); for await(const pcm of stream){ if(myToken!==phononRunToken) return 'stopped'; const buf=phononAudio.createBuffer(1,pcm.length,phononTts.sampleRate); buf.getChannelData(0).set(pcm); const src=phononAudio.createBufferSource(); src.buffer=buf; src.playbackRate.value=1; src.connect(phononGain); phononSources.push(src); src.onended=()=>{const idx=phononSources.indexOf(src); if(idx>=0) phononSources.splice(idx,1);}; cursor=Math.max(cursor,phononAudio.currentTime); src.start(cursor); cursor+=buf.duration; } await stream.done.catch(()=>{}); phononLastEnd=cursor; const waitMs=Math.max(0,(cursor-phononAudio.currentTime)*1000); await new Promise(r=>setTimeout(r,waitMs+250)); } }finally{ phononAbort=null; } return myToken!==phononRunToken?'stopped':'done'; }
-function stopPhonon(){ phononRunToken++; try{ if(phononAbort) phononAbort.abort(); }catch(e){} phononSources.splice(0).forEach(s=>{ try{ s.stop(); }catch(e){} }); }
-function stopAllSpeech(){ try{ speechSynthesis.cancel(); }catch(e){} stopPhonon(); }
-function speak(text){ if(!sound) return; if(lang==='hi'){ stopAllSpeech(); nativeSpeakHi(text); } else { stopAllSpeech(); const myToken=phononRunToken; playPhononSentence(text,myToken).catch(()=>{ if(myToken===phononRunToken) nativeSpeakEn(text); }); } }
+/* nano-edge-tts English voice (af_heart, vendored runtime in
+   vendor/nano-tts/). English speaks with nano by default; the ONNX models
+   download once on first English use from Hugging Face and are cached by
+   the nano runtime in its own Cache API bucket ('nano-tts-v1'), then work
+   offline. If nano fails, English falls back to the device voice and the
+   status line names the fallback (never silent). Same engine as the
+   books-for-dad app. */
+let nanoReady=false, nanoFailed=false, nanoLoadPromise=null;
+let nanoSrc=null, nanoStopResolve=null;
+let nanoRunToken=0;
+function updateVoiceStatus(){ const el=$('voiceStatus'); if(!el) return; if(lang==='hi'){ el.textContent='आवाज़: डिवाइस वॉयस (हिन्दी)'; return; } el.textContent=nanoReady?'Voice: nano-edge-tts':(nanoFailed?'Voice: device voice (fallback)':'Voice: loading…'); }
+async function loadNano(){ if(nanoReady) return true; if(nanoLoadPromise) return nanoLoadPromise; nanoLoadPromise=(async()=>{ try{ if(typeof NanoTTS==='undefined') throw new Error('nano-tts.js not loaded'); await NanoTTS.load({styleUrl:'./vendor/nano-tts/af_heart.bin'}); nanoReady=true; nanoFailed=false; return true; }catch(e){ console.error('nano-edge-tts load failed, falling back to device voice',e); nanoFailed=true; return false; }finally{ updateVoiceStatus(); } })(); return nanoLoadPromise; }
+async function playNanoSentence(text,myToken){ const ok=await loadNano(); if(!ok) throw new Error('nano-edge-tts unavailable'); if(myToken!==nanoRunToken) return 'stopped'; const parts=text.match(/[^.!?]+[.!?]+["']?|\S[^.!?]*$/g)?.map(s=>s.trim()).filter(Boolean)||[text]; for(const part of parts){ if(myToken!==nanoRunToken) return 'stopped'; const audio=await NanoTTS.synthesize(part); if(myToken!==nanoRunToken) return 'stopped'; const ctx=NanoTTS._ctx(); const buf=ctx.createBuffer(1,audio.length,24000); buf.copyToChannel(audio,0); const src=ctx.createBufferSource(); src.buffer=buf; src.connect(ctx.destination); nanoSrc=src; const r=await new Promise(res=>{ nanoStopResolve=()=>res('stopped'); src.onended=()=>{ if(nanoSrc===src) nanoSrc=null; res('done'); }; src.start(); }); if(r==='stopped') return 'stopped'; } return myToken!==nanoRunToken?'stopped':'done'; }
+function stopNano(){ nanoRunToken++; if(nanoSrc){ try{ nanoSrc.onended=null; nanoSrc.stop(); }catch(e){} nanoSrc=null; } if(nanoStopResolve){ const r=nanoStopResolve; nanoStopResolve=null; r(); } }
+function stopAllSpeech(){ try{ speechSynthesis.cancel(); }catch(e){} stopNano(); }
+function speak(text){ if(!sound) return; if(lang==='hi'){ stopAllSpeech(); nativeSpeakHi(text); } else { stopAllSpeech(); const myToken=nanoRunToken; playNanoSentence(text,myToken).catch(()=>{ if(myToken===nanoRunToken){ nanoFailed=true; updateVoiceStatus(); nativeSpeakEn(text); } }); } }
 function say(enText,hiText){ speak(lang==='hi'?hiText:enText); }
 function render(){let w=WORKOUT[i],art=done||rest?REST_ART:GRAPHICS[i];$('visual').innerHTML=`<picture><source srcset="${art}" type="image/webp"><img src="${art.replace(/\.webp$/,'.png')}" alt="${done||rest?'Rest illustration':GRAPHIC_LABELS[i]}"></picture>`;$('time').textContent=String(left).padStart(2,'0');ring.style.strokeDashoffset=C-(left/total)*C;const S=STRINGS[lang];$('progressText').textContent=done?S.progressDone:S.progress(i+1);
  if(done){$('status').textContent=S.complete;$('status').className='status done';$('title').textContent=S.doneTitle;$('english').textContent=S.doneSub;$('english').style.display='';$('instructions').textContent=S.doneDesc;$('next').textContent=S.pressRestart;$('time').textContent='00';ring.style.strokeDashoffset=0;return}
@@ -490,7 +496,7 @@ let confirmed=false;const safetyModal=$('safetyModal');function requestStart(){i
 (function () {
   function cancelSpeech() {
     if ('speechSynthesis' in window) window.speechSynthesis.cancel();
-    if (typeof stopPhonon === 'function') stopPhonon();
+    if (typeof stopNano === 'function') stopNano();
   }
   document.addEventListener('visibilitychange', function () {
     if (document.visibilityState === 'hidden' && typeof running !== 'undefined' && running) {
